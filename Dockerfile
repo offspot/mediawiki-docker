@@ -30,9 +30,9 @@ ENV NGINX_CONFIG_FILE_CUSTOM ./config/nginx/default.conf
 ENV MEDIAWIKI_ADMIN_PASSWORD mediawikipass
 
 # Media Wiki Version (LTS only; see UPGRADE.md)
-ENV MEDIAWIKI_MAJOR_VERSION 1.43
-ENV MEDIAWIKI_VERSION 1.43.12
-ENV MEDIAWIKI_EXT_VERSION REL1_43
+ENV MEDIAWIKI_MAJOR_VERSION 1.47
+ENV MEDIAWIKI_VERSION 1.47.1
+ENV MEDIAWIKI_EXT_VERSION REL1_47
 
 # Create directory for web site files and data files
 RUN mkdir -p ${WIKI_DIR} && mkdir -p ${DATA_DIR}
@@ -63,6 +63,8 @@ RUN apt-get update && apt-get install -y \
   ffmpeg \
   librsvg2-bin \
   poppler-utils \
+  # Required for PdfHandler thumbnails ($wgPdfProcessor)
+  ghostscript \
   memcached \
   sqlite3 \
   mariadb-client \
@@ -117,7 +119,7 @@ RUN chmod a+x /usr/local/bin/add_mw_extension
 
 # Call script to add all extensions needed by MediaWiki/Kiwix
 # Theses extensions can not be installed with composer
-RUN add_mw_extension ${MEDIAWIKI_EXT_VERSION} ${WIKI_DIR} Nuke Scribunto Renameuser \
+RUN add_mw_extension ${MEDIAWIKI_EXT_VERSION} ${WIKI_DIR} Nuke Scribunto \
   UploadWizard TitleKey TitleBlacklist TimedMediaHandler wikihiero Math \
   timeline Echo MobileFrontend Thanks VisualEditor Babel \
   GeoData RSS TorBlock ConfirmEdit cldr CleanChanges \
@@ -153,8 +155,11 @@ RUN curl -fsSL https://getcomposer.org/installer -o composer-setup.php \
  && rm composer-setup.php \
  && php composer.phar update --no-dev
 
-# Install MetaDescriptionTag extension from GitHub (third-party, not mirrored under wikimedia/)
-RUN curl -fSL "https://github.com/kolzchut/mediawiki-extensions-MetaDescriptionTag/archive/refs/heads/${MEDIAWIKI_EXT_VERSION}.tar.gz" \
+# Install MetaDescriptionTag extension from GitHub (third-party, not mirrored
+# under wikimedia/). Its only branch is REL1_43 (no REL1_47 yet), which uses
+# no API removed since, so it's pinned explicitly instead of following
+# MEDIAWIKI_EXT_VERSION.
+RUN curl -fSL "https://github.com/kolzchut/mediawiki-extensions-MetaDescriptionTag/archive/refs/heads/REL1_43.tar.gz" \
  -o MetaDescriptionTag.tar.gz \
  && mkdir -p extensions/MetaDescriptionTag \
  && tar -xzf MetaDescriptionTag.tar.gz --strip-components=1 -C extensions/MetaDescriptionTag \
@@ -169,7 +174,8 @@ RUN curl -fSL https://github.com/sigbertklinke/Iframe/archive/master.zip \
 
 # Install extension to send stats to Matomo server. No upstream branch
 # tracks MediaWiki releases, so patch it instead of re-pinning: it used
-# User::isLoggedIn(), removed from core, and the deprecated global $wgUser.
+# User::isLoggedIn() and Xml::encodeJsVar() (both removed from core) and the
+# deprecated global $wgUser.
 RUN curl -fSL https://codeload.github.com/miraheze/MatomoAnalytics/zip/447580be1d29159c53b4646b420cb804d1bcc62a \
  -o master.zip  \
   && unzip master.zip -d extensions/  \
@@ -179,6 +185,7 @@ RUN curl -fSL https://codeload.github.com/miraheze/MatomoAnalytics/zip/447580be1
     -e 's/->isLoggedIn()/->isRegistered()/' \
     -e 's/, \$wgUser,/,/' \
     -e 's/\$wgUser->/\$skin->getUser()->/g' \
+    -e 's/Xml::encodeJsVar(/\\MediaWiki\\Html\\Html::encodeJsVar(/g' \
     extensions/MatomoAnalytics/includes/MatomoAnalyticsHooks.php
 
 # Fix owner \

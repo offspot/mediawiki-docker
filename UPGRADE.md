@@ -33,8 +33,8 @@ build time (`docker run --rm <tag> cat /etc/os-release`,
 |-----------|-----------|-------|----------------------|--------|---------|-------|
 | v1.36.1   | 1.36.1    | 7.3   | buster (10)          | 1.21.3 | 10.3.34 | superseded, PHP 7.3 EOL |
 | v1.43.11  | 1.43.11   | 8.4.27| trixie (13)           | 1.30.6 | 11.8.6  | first LTS-only tag |
-| v1.43.12  | 1.43.12   | 8.4.28| trixie (13)           | 1.30.7 | 11.8.6  | current; pure security/maintenance patch, no config changes |
-| _1.47 LTS (future)_ | not yet released (~Nov 2026) | — | — | — | — | wait for an early patch before adopting |
+| v1.43.12  | 1.43.12   | 8.4.28| trixie (13)           | 1.30.7 | 11.8.6  | superseded; pure security/maintenance patch, no config changes |
+| v1.47.1   | 1.47.1    | 8.4.28| trixie (13)           | 1.30.9 | 11.8.9  | current; Parsoid by default, see "Upgrade notes: 1.43 → 1.47" below |
 
 ## Pre-upgrade checklist (per wiki)
 
@@ -265,3 +265,112 @@ Apply the same swap to kiwix's config with its own domain
   here. It hardcodes `php7.3-fpm` and pins the old tag explicitly, so
   whoever eventually rebases it onto 1.43 will need the same PHP/service
   name updates made here, done again in that repo.
+
+---
+
+## Upgrade notes: 1.43 → 1.47 (2026-12)
+
+Rehearsed with 1.47.0 against the Oct 2026 borgmatic restores of both
+wikis, then re-checked with 1.47.1 (a security/maintenance release with
+no config changes) on the upgraded data before tagging.
+
+### Rehearsing from a pre-1.43 backup
+
+1.47's `update.php` refuses anything older than 1.39 (`Can not upgrade
+from versions older than 1.39`). If the only backup at hand predates the
+1.43 cutover, rehearse in two steps on the same data dir: run
+`rehearse-upgrade.sh` with the current 1.43 image first, then
+`docker stop`/`docker rm` it and start the 1.47 image on that same data
+dir (`-e DATABASE_TYPE=mysql`, no `MYSQL_INIT`). A backup taken from
+production on 1.43 can go straight to 1.47. Also note that a borgmatic
+restore done as a regular user leaves `images/thumb` owned by that user;
+`chown -R www-data:www-data images` in the container, or every new
+thumbnail fails with "Unable to save thumbnail to destination".
+
+### Pre-upgrade step (run on 1.43, before cutover)
+
+- **Delete orphaned links.** 1.47's `categorylinks` collation
+  normalization (`updateCollation.php --only-migrate-normalization`,
+  run by `update.php`) crashes on rows with an empty `cl_collation`
+  (`ParameterAssertionException: Bad value for parameter $name: should
+  not be an empty string`). On openzim these were 16 category links left
+  behind by pages deleted in 2011-2012. `updateCollation.php` (even with
+  `--force`) doesn't touch them since their pages no longer exist; this
+  removes them:
+
+  ```
+  php maintenance/run.php refreshLinks --dfn-only
+  ```
+
+  Check with `SELECT cl_collation, COUNT(*) FROM categorylinks GROUP BY
+  cl_collation` — there must be no empty value left. Harmless to run on
+  kiwix too (it had none).
+
+### Dockerfile / config changes
+
+- `Interwiki` extension moved into core (1.44): `wfLoadExtension(
+  'Interwiki' )` dropped, the `interwiki` right is unchanged.
+- `Renameuser` is now only a class-alias stub (in core since 1.40):
+  dropped.
+- `MetaDescriptionTag` has no `REL1_47` branch: pinned to `REL1_43`
+  (works unchanged).
+- `MatomoAnalytics`: one more patch, `Xml::encodeJsVar()` (removed) →
+  `\MediaWiki\Html\Html::encodeJsVar()`.
+- `ghostscript` added: `$wgPdfProcessor` always pointed to `/usr/bin/gs`
+  but it was never installed, so PDF thumbnails only worked when already
+  generated. It surfaced now because 1.46 changed the default thumbnail
+  size from 300px to 250px (two new `$wgThumbLimits` entries), so every
+  thumbnail gets regenerated on first view after the upgrade.
+- Rollback: 1.47 → 1.43 normally requires clearing the ParserCache. Ours
+  lives in the container's memcached, so it doesn't survive a restart —
+  nothing to do beyond the usual rollback.
+- Operational reminder: `opcache.validate_timestamps=0`, so an edit to
+  `LocalSettings.custom.php` only takes effect after a PHP-FPM reload
+  (`kill -USR2 $(cat /run/php/php8.4-fpm.pid)`) or a container restart.
+
+### Parsoid is now the default parser
+
+1.47 renders page views with Parsoid (`$wgUseParsoidParser = true`).
+Kept as default. All extensions we load either ship native Parsoid
+support (Cite, Math, Kartographer, PageImages, Poem, SyntaxHighlight,
+ImageMap, wikihiero, Translate, ...) or are plain tag/parser-function
+hooks that Parsoid runs through the legacy parser (Iframe,
+MetaDescriptionTag, RSS, Widgets, ...). None of the hooks listed in
+[Category:Parser hooks not called by Parsoid](https://www.mediawiki.org/wiki/Category:Parser_hooks_not_called_by_Parsoid)
+is relied upon in a way that breaks: Widgets `REL1_47` has an explicit
+Parsoid path (verified: Twitter widget HTML and `<script>` survive), and
+MetaDescriptionTag's `<meta name="description">` is still emitted.
+
+Every content page of both wikis (kiwix: 1483 pages in ns
+0/2/4/10/14; openzim: 106) was rendered with Parsoid and with the legacy
+parser and diffed. 89% are textually identical; most of the rest is
+Translate's language bar order and whitespace. Real regressions are all
+**content** issues, fixable on production *now* (the fixed wikitext
+renders identically with the legacy parser):
+
+- kiwix, **multi-line Translate headings** (FAQ, Features, Translation,
+  Kiwix-serve, About, Software, Participate — the English source pages):
+
+  ```
+  == <translate><!--T:26-->
+  Apple Mac OS X</translate> ==
+  ```
+
+  The legacy parser saw a one-line heading after Translate stripped its
+  markup; Parsoid renders a paragraph with literal `== … ==`, losing the
+  heading and its TOC entry. Fix: replace the newline after
+  `<!--T:n-->` with a space. Verified: it doesn't mark the unit as
+  changed, translations stay valid. Translated pages (`Software/fr`,
+  ...) are not affected.
+- kiwix, **Main_Page**: a block disabled with `<!---- … ` contains
+  `<!--T:47-->`, whose `-->` now ends the comment early, so the old
+  "News" box (Twitter widget + stray wikitext) shows up. Fix: delete the
+  dead block.
+- openzim, **`{{R}}`** (`||style="text-align:right"|` from a template)
+  inside tables: Parsoid prints the attributes as text. Used by Budget
+  2009/2010/2011 and Yearly Report 2009/2010. Fix: inline
+  `|| style="text-align:right" |` instead of `{{R}}`.
+
+If anything worse shows up at cutover, `$wgUseParsoidParser = false;`
+in `LocalSettings.custom.php` (then reload PHP-FPM) brings the legacy
+parser back; it's still fully supported in 1.47.

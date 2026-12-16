@@ -18,6 +18,8 @@
 #                         at (default: http://localhost:<port>)
 #
 # Set FORCE=1 to wipe an existing <data-dir> first instead of aborting.
+# Set IMPORT_WAIT_STEPS=<n> to wait up to n*10s for the dump import
+# (default 180, i.e. 30 min; the multi-GB kiwix dump needs more).
 
 set -euo pipefail
 
@@ -51,7 +53,10 @@ DUMP_FILE="${MYSQL_DBS_DIR}/${SERVICE}/my_wiki"
 if [ -e "$DATA_DIR" ]; then
   if [ "${FORCE:-0}" = "1" ]; then
     log "FORCE=1: wiping existing $DATA_DIR"
-    docker run --rm -v "$(realpath "$DATA_DIR"):/data" alpine rm -rf /data
+    # Mount the parent: a bind-mount point itself can't be removed ("Resource
+    # busy"). Done in a container since MariaDB/www-data own files in there.
+    docker run --rm -v "$(realpath "$(dirname "$DATA_DIR")"):/parent" alpine \
+      rm -rf "/parent/$(basename "$DATA_DIR")"
   else
     echo "$DATA_DIR already exists. Remove it, pick a different path, or set FORCE=1."
     exit 1
@@ -79,7 +84,7 @@ docker run -d --name "$INIT_NAME" \
   "$IMAGE" >/dev/null
 
 log "Waiting for the import + install.php pass to finish (this can take a while for large dumps)..."
-for _ in $(seq 1 180); do
+for _ in $(seq 1 ${IMPORT_WAIT_STEPS:-180}); do
   if docker logs "$INIT_NAME" 2>&1 | grep -q "End of MySQL initialization"; then
     break
   fi
