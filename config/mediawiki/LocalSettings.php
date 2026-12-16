@@ -99,7 +99,6 @@ wfLoadExtension('ConfirmEdit');
 wfLoadExtension('Gadgets');
 wfLoadExtension('Nuke');
 wfLoadExtension('ParserFunctions');
-wfLoadExtension('Renameuser');
 
 wfLoadExtension( 'ArticleCreationWorkflow' );
 
@@ -124,8 +123,7 @@ wfLoadExtension('ImageMap');
 # Title blacklist
 wfLoadExtension('TitleBlacklist');
 
-# Interwiki extension
-wfLoadExtension('Interwiki');
+# Interwiki management (in core since 1.44, no extension needed)
 $wgGroupPermissions['sysop']['interwiki'] = true;
 
 # Code highlighting
